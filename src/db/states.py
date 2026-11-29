@@ -1,18 +1,34 @@
 from aiogram.fsm.state import State, StatesGroup
 
 
-class ReportStates(StatesGroup):
-    waiting_for_title = State()
-    waiting_for_description = State()
-    waiting_for_category = State()
-    waiting_for_date = State()
-    waiting_for_location = State()
+class FoundFlow(StatesGroup):
+    category = State()
+    photo = State()
+    description = State()
+    hidden_detail = State()
+    location = State()
+    confirm = State()
 
 
-class SearchStates(StatesGroup):
-    waiting_for_type = State()
-    waiting_for_category = State()
-    waiting_for_location = State()
-    waiting_for_radius = State()
-    waiting_for_date_from = State()
-    waiting_for_date_to = State()
+class LostFlow(StatesGroup):
+    category = State()
+    description = State()
+    location = State()
+    confirm = State()
+
+
+class ClaimFlow(StatesGroup):
+    waiting_claim_text = State()
+
+
+class BrowseFlow(StatesGroup):
+    location = State()
+    results = State()
+
+
+class EditFlow(StatesGroup):
+    value = State()
+
+
+class DeleteFlow(StatesGroup):
+    confirm = State()
