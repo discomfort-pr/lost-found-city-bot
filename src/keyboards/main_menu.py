@@ -1,55 +1,58 @@
 
 from aiogram.types import (
     ReplyKeyboardMarkup,
-    KeyboardButton
+    KeyboardButton,
+    ReplyKeyboardRemove,
 )
 
 
-def get_main_menu():
-    keyboard = [
-        [
-            KeyboardButton(text="Потерял вещь"),
-            KeyboardButton(text="Нашёл вещь")
-        ],
-        [
-            KeyboardButton(text="Найти вещь")
-        ],
-        [
-            KeyboardButton(text="Мои объявления")
-        ]
-    ]
-
+def get_main_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=keyboard,
-        resize_keyboard=True
+        keyboard=[
+            [
+                KeyboardButton(text="Найти объявление"),
+            ],
+            [
+                KeyboardButton(text="Потерял вещь"),
+                KeyboardButton(text="Нашёл вещь"),
+            ],
+            [
+                KeyboardButton(text="Мои объявления"),
+            ],
+            [
+                KeyboardButton(text="Помощь"),
+            ],
+        ],
+        resize_keyboard=True,
     )
 
 
-def get_cancel_keyboard():
-    keyboard = [
-        [KeyboardButton(text="Отмена")]
-    ]
-
+def get_cancel_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=keyboard,
-        resize_keyboard=True
-    )
-
-
-def get_location_keyboard():
-    keyboard = [
-        [
-            KeyboardButton(
-                text="Отправить местоположение",
-                request_location=True
-            )
+        keyboard=[
+            [KeyboardButton(text="Отмена")],
         ],
-        [
-            KeyboardButton(text="Отмена")
-        ]
-    ]
-
-    return ReplyKeyboardMarkup(
-        keyboard=keyboard,
-        resize_keyboard=True
+        resize_keyboard=True,
     )
+
+
+def get_location_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(
+                    text="Отправить геопозицию",
+                    request_location=True,
+                )
+            ],
+            [
+                KeyboardButton(text="Отмена"),
+            ],
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+    )
+
+
+def remove_keyboard() -> ReplyKeyboardRemove:
+    return ReplyKeyboardRemove()
