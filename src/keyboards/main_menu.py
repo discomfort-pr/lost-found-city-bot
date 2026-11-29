@@ -1,3 +1,4 @@
+
 from aiogram.types import (
     ReplyKeyboardMarkup,
     KeyboardButton
@@ -5,8 +6,6 @@ from aiogram.types import (
 
 
 def get_main_menu():
-    """Главное меню бота."""
-
     keyboard = [
         [
             KeyboardButton(text="Потерял вещь"),
@@ -22,18 +21,13 @@ def get_main_menu():
 
     return ReplyKeyboardMarkup(
         keyboard=keyboard,
-        resize_keyboard=True,
-        input_field_placeholder="Выберите действие"
+        resize_keyboard=True
     )
 
 
 def get_cancel_keyboard():
-    """Клавиатура отмены действия."""
-
     keyboard = [
-        [
-            KeyboardButton(text="Отмена")
-        ]
+        [KeyboardButton(text="Отмена")]
     ]
 
     return ReplyKeyboardMarkup(
@@ -43,8 +37,6 @@ def get_cancel_keyboard():
 
 
 def get_location_keyboard():
-    """Клавиатура отправки геолокации."""
-
     keyboard = [
         [
             KeyboardButton(
