@@ -1,3 +1,4 @@
+
 import os
 import asyncpg
 
@@ -5,12 +6,10 @@ import asyncpg
 class Database:
     """Класс для взаимодействия с PostgreSQL."""
 
-    def init(self):
+    def __init__(self):
         self.pool = None
 
     async def connect(self):
-        """Создание пула подключений."""
-
         self.pool = await asyncpg.create_pool(
             host=os.getenv("DB_HOST", "localhost"),
             port=int(os.getenv("DB_PORT", "5432")),
@@ -24,15 +23,11 @@ class Database:
         print("Подключение к PostgreSQL установлено.")
 
     async def close(self):
-        """Закрытие подключений."""
-
         if self.pool is not None:
             await self.pool.close()
             self.pool = None
 
     async def register_user(self, telegram_id, username):
-        """Регистрация или обновление пользователя."""
-
         async with self.pool.acquire() as connection:
             return await connection.fetchrow(
                 """
@@ -47,8 +42,6 @@ class Database:
             )
 
     async def get_user(self, telegram_id):
-        """Получение пользователя."""
-
         async with self.pool.acquire() as connection:
             return await connection.fetchrow(
                 """
@@ -60,8 +53,6 @@ class Database:
             )
 
     async def get_categories(self):
-        """Получение всех категорий."""
-
         async with self.pool.acquire() as connection:
             return await connection.fetch(
                 """
@@ -83,8 +74,6 @@ class Database:
         longitude,
         address=None
     ):
-        """Создание объявления."""
-
         if report_type not in ("lost", "found"):
             raise ValueError("Недопустимый тип объявления.")
 
@@ -93,8 +82,7 @@ class Database:
 
                 user = await connection.fetchrow(
                     """
-                    SELECT id
-                    FROM users
+                    SELECT id FROM users
                     WHERE telegram_id = $1
                     """,
                     telegram_id
@@ -105,8 +93,7 @@ class Database:
 
                 category = await connection.fetchrow(
                     """
-                    SELECT id
-                    FROM categories
+                    SELECT id FROM categories
                     WHERE id = $1
                     """,
                     category_id
@@ -115,7 +102,7 @@ class Database:
                 if category is None:
                     raise ValueError("Категория не найдена.")
 
-                report = await connection.fetchrow(
+                return await connection.fetchrow(
                     """
                     INSERT INTO reports (
                         user_id,
@@ -136,7 +123,8 @@ class Database:
                     )
                     RETURNING id, title, report_type, created_at
                     """,
-                    user["id"], category_id,
+                    user["id"],
+                    category_id,
                     report_type,
                     title,
                     description,
@@ -146,4 +134,95 @@ class Database:
                     address
                 )
 
-                return report
+    async def search_reports(
+        self,
+        telegram_id,
+        category_id,
+        report_type,
+        latitude,
+        longitude,
+        radius_meters=2000,
+        date_from=None,
+        date_to=None,
+        limit=20
+    ):
+        """
+        Поиск объявлений противоположного типа.
+
+        Если пользователь потерял вещь, ищем найденные.
+        Если пользователь нашёл вещь, ищем потерянные.
+        """
+
+        if report_type not in ("lost", "found"):
+            raise ValueError("Недопустимый тип поиска.")
+
+        if not 100 <= radius_meters <= 50000:
+            raise ValueError("Недопустимый радиус поиска.")
+
+        if date_from and date_to and date_from > date_to:
+            raise ValueError("Некорректный временной интервал.")
+
+        target_type = "found" if report_type == "lost" else "lost"
+
+        async with self.pool.acquire() as connection:
+            return await connection.fetch(
+                """
+                SELECT
+                    r.id,
+                    r.title,
+                    r.description,
+                    r.report_type,
+                    r.event_date,
+                    r.address,
+                    c.name AS category,
+                    u.username,
+                    ST_Distance(
+                        r.location,
+                        ST_SetSRID(
+                            ST_MakePoint($4, $5), 4326
+                        )::geography
+                    ) AS distance_meters
+                FROM reports AS r
+
+                JOIN categories AS c
+                    ON c.id = r.category_id
+
+                JOIN users AS u
+                    ON u.id = r.user_id
+
+                WHERE r.status = 'active'
+                    AND r.category_id = $1
+                    AND r.report_type = $2
+                    AND r.user_id != (
+                        SELECT id FROM users
+                        WHERE telegram_id = $3
+                    )
+
+                    AND ST_DWithin(
+                        r.location,
+                        ST_SetSRID(
+                            ST_MakePoint($4, $5), 4326
+                        )::geography,
+                        $6
+                    )
+
+                    AND ($7::timestamptz IS NULL
+                        OR r.event_date >= $7)
+
+                    AND ($8::timestamptz IS NULL
+                        OR r.event_date <= $8)
+
+                ORDER BY distance_meters ASC
+
+                LIMIT $9
+                """,
+                category_id,
+                target_type,
+                telegram_id,
+                longitude,
+                latitude,
+                radius_meters,
+                date_from,
+                date_to,
+                limit
+            )
