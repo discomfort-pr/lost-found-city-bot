@@ -5,7 +5,7 @@ from collections.abc import Sequence
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.methods import SendMessage, SendPhoto
 from aiogram.types import CallbackQuery, Message
@@ -21,12 +21,15 @@ from src.db.repository import (
     find_candidates_for_lost_report,
     get_or_create_user,
 )
-from src.db.states import ClaimFlow, FoundFlow, LostFlow
+from src.db.states import BrowseFlow, ClaimFlow, DeleteFlow, FoundFlow, LostFlow
 from src.handlers import listings
+from src.handlers.validation import input_text, request_location, valid_location
 from src.services.channel import sync_found_post
 from src.keyboards.main_menu import (
     BOT_COMMANDS,
     CATEGORIES,
+    ClaimAction,
+    FinderDecision,
     categories_kb,
     claim_kb,
     finder_decision_kb,
@@ -36,6 +39,7 @@ from src.keyboards.main_menu import (
 
 finder_router = Router()
 loser_router = Router()
+fallback_router = Router()
 logger = logging.getLogger(__name__)
 USERNAME_PROMPT = "Чтобы потерявший мог с вами связаться, укажите username в настройках Telegram."
 DESCRIPTION_PROMPT = (
@@ -144,12 +148,12 @@ async def found_photo_skipped(message: Message, state: FSMContext) -> None:
     await message.answer(DESCRIPTION_PROMPT)
 
 
-@finder_router.message(FoundFlow.photo, F.text, ~F.text.startswith("/"))
+@finder_router.message(FoundFlow.photo)
 @finder_router.message(FoundFlow.description)
 async def found_description(message: Message, state: FSMContext) -> None:
-    description = (message.text or "").strip()
-    if not description or description.startswith("/"):
-        await message.answer(DESCRIPTION_PROMPT)
+    description = input_text(message)
+    if not description:
+        await message.answer("Пришлите фотографию или опишите находку текстом. Отмена — /cancel.")
         return
     await state.update_data(photo_file_id=None, no_photo_description=description)
     await ask_hidden_detail(message, state)
@@ -166,8 +170,8 @@ async def ask_hidden_detail(message: Message, state: FSMContext) -> None:
 
 @finder_router.message(FoundFlow.hidden_detail)
 async def found_hidden_detail(message: Message, state: FSMContext) -> None:
-    detail = (message.text or "").strip()
-    if not detail or detail.startswith("/"):
+    detail = input_text(message)
+    if not detail:
         await message.answer("Пришлите скрытую деталь текстом.")
         return
     await state.update_data(hidden_detail=detail)
@@ -177,7 +181,7 @@ async def found_hidden_detail(message: Message, state: FSMContext) -> None:
     )
 
 
-@finder_router.message(FoundFlow.location, F.location)
+@finder_router.message(FoundFlow.location, valid_location)
 async def found_location(message: Message, state: FSMContext) -> None:
     await state.update_data(
         lat=message.location.latitude,
@@ -202,7 +206,7 @@ async def found_location(message: Message, state: FSMContext) -> None:
     await message.answer(summary, reply_markup=kb)
 
 
-@finder_router.callback_query(FoundFlow.confirm, F.data.startswith("found_confirm:"))
+@finder_router.callback_query(FoundFlow.confirm, F.data.in_({"found_confirm:yes", "found_confirm:no"}))
 async def found_confirm(
     callback: CallbackQuery, state: FSMContext, public_channel_id: str | None
 ) -> None:
@@ -283,12 +287,16 @@ async def lost_category_chosen(callback: CallbackQuery, state: FSMContext) -> No
 
 @loser_router.message(LostFlow.description)
 async def lost_description(message: Message, state: FSMContext) -> None:
-    await state.update_data(description=message.text.strip())
+    description = input_text(message)
+    if not description:
+        await message.answer("Опишите потерянную вещь текстом. Отмена — /cancel.")
+        return
+    await state.update_data(description=description)
     await state.set_state(LostFlow.location)
     await message.answer("Пришлите геолокацию места, где примерно потеряли вещь.")
 
 
-@loser_router.message(LostFlow.location, F.location)
+@loser_router.message(LostFlow.location, valid_location)
 async def lost_location(message: Message, state: FSMContext) -> None:
     await state.update_data(
         lat=message.location.latitude,
@@ -307,7 +315,7 @@ async def lost_location(message: Message, state: FSMContext) -> None:
     await message.answer(summary, reply_markup=kb)
 
 
-@loser_router.callback_query(LostFlow.confirm, F.data.startswith("lost_confirm:"))
+@loser_router.callback_query(LostFlow.confirm, F.data.in_({"lost_confirm:yes", "lost_confirm:no"}))
 async def lost_confirm(callback: CallbackQuery, state: FSMContext) -> None:
     decision = callback.data.split(":", 1)[1]
     if decision == "no":
@@ -362,15 +370,14 @@ async def open_claim_pair(session, item_id: int, report_id: int, *, lock: bool =
     return item, report
 
 
-@loser_router.callback_query(F.data.startswith("claim:"))
-async def claim_item(callback: CallbackQuery, state: FSMContext) -> None:
-    _, found_item_id, lost_report_id = callback.data.split(":")
+@loser_router.callback_query(ClaimAction.filter())
+async def claim_item(callback: CallbackQuery, callback_data: ClaimAction, state: FSMContext) -> None:
     async with async_session() as session:
-        pair = await open_claim_pair(session, int(found_item_id), int(lost_report_id))
+        pair = await open_claim_pair(session, callback_data.item_id, callback_data.report_id)
         if pair is None or pair[1].loser.tg_id != callback.from_user.id:
             await callback.answer("Отклик по этой паре объявлений недоступен.", show_alert=True)
             return
-    await state.update_data(found_item_id=int(found_item_id), lost_report_id=int(lost_report_id))
+    await state.update_data(found_item_id=callback_data.item_id, lost_report_id=callback_data.report_id)
     await state.set_state(ClaimFlow.waiting_claim_text)
     await callback.message.answer(
         "Опишите вещь своими словами максимально подробно — "
@@ -381,6 +388,10 @@ async def claim_item(callback: CallbackQuery, state: FSMContext) -> None:
 
 @loser_router.message(ClaimFlow.waiting_claim_text)
 async def claim_text_received(message: Message, state: FSMContext) -> None:
+    claim = input_text(message)
+    if not claim:
+        await message.answer("Опишите вещь текстом или введите /cancel.")
+        return
     data = await state.get_data()
     async with async_session() as session:
         pair = await open_claim_pair(session, data["found_item_id"], data["lost_report_id"], lock=True)
@@ -388,15 +399,12 @@ async def claim_text_received(message: Message, state: FSMContext) -> None:
             await state.clear()
             await message.answer("Объявление уже недоступно для отклика.")
             return
-        if not message.text or not message.text.strip():
-            await message.answer("Опишите вещь текстом.")
-            return
         item, report = pair
         report.loser.username = message.from_user.username
         match = Match(
             found_item_id=data["found_item_id"],
             lost_report_id=data["lost_report_id"],
-            loser_claim_text=message.text.strip(),
+            loser_claim_text=claim,
             status="pending",
         )
         session.add(match)
@@ -406,23 +414,24 @@ async def claim_text_received(message: Message, state: FSMContext) -> None:
         finder = await session.get(User, item.finder_id)
 
     kb = finder_decision_kb(match.id)
-    await message.bot.send_message(
-        finder.tg_id,
+    notice = (
         f"По вашей находке (#{item.id}, {CATEGORIES[item.category]}) откликнулся человек.\n\n"
         f"Его описание вещи:\n«{match.loser_claim_text}»\n\n"
         f"Ваша скрытая деталь: «{item.hidden_detail}»\n"
-        f"Совпадает ли описание с деталью, известной только вам?",
-        reply_markup=kb,
+        "Совпадает ли описание с деталью, известной только вам?"
     )
+    while len(notice) > 4096:
+        await message.bot.send_message(finder.tg_id, notice[:4096])
+        notice = notice[4096:]
+    await message.bot.send_message(finder.tg_id, notice, reply_markup=kb)
     await state.clear()
     await message.answer("Ваш ответ отправлен нашедшему. Ждите подтверждения.")
 
 
-@loser_router.callback_query(F.data.startswith("finder_confirm:"))
-async def finder_confirm(callback: CallbackQuery) -> None:
-    _, match_id, decision = callback.data.split(":")
+@loser_router.callback_query(FinderDecision.filter())
+async def finder_confirm(callback: CallbackQuery, callback_data: FinderDecision) -> None:
     async with async_session() as session:
-        match = await session.get(Match, int(match_id))
+        match = await session.get(Match, callback_data.match_id)
         pair = await open_claim_pair(session, match.found_item_id, match.lost_report_id, lock=True) if match else None
         if pair is None:
             await callback.answer("Отклик уже недоступен.", show_alert=True)
@@ -435,7 +444,7 @@ async def finder_confirm(callback: CallbackQuery) -> None:
             await callback.answer("Отклик уже недоступен.", show_alert=True)
             return
 
-        if decision == "yes":
+        if callback_data.decision == "yes":
             finder_username = callback.from_user.username
             if not finder_username:
                 await callback.answer(USERNAME_PROMPT + " Затем повторите подтверждение.", show_alert=True)
@@ -468,11 +477,39 @@ async def finder_confirm(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+fallback_router.message.register(
+    request_location, StateFilter(FoundFlow.location, LostFlow.location, BrowseFlow.location)
+)
+
+
+@fallback_router.message(StateFilter(FoundFlow.category, LostFlow.category))
+async def category_required(message: Message, raw_state: str) -> None:
+    prefix = "found_cat" if raw_state == FoundFlow.category.state else "lost_cat"
+    await message.answer("Выберите категорию кнопкой или введите /cancel.", reply_markup=categories_kb(prefix))
+
+
+@fallback_router.message(StateFilter(FoundFlow.confirm, LostFlow.confirm, DeleteFlow.confirm, BrowseFlow.results))
+async def button_required(message: Message) -> None:
+    await message.answer("Выберите действие кнопкой под сообщением бота или введите /cancel.")
+
+
+@fallback_router.message(F.chat.type == "private")
+async def unknown_message(message: Message) -> None:
+    await message.answer("Выберите команду в меню или нажмите кнопку под сообщением бота. Список команд — /help.")
+
+
+@fallback_router.callback_query()
+async def unavailable_button(callback: CallbackQuery) -> None:
+    await callback.answer("Эта кнопка недоступна. Используйте последнее сообщение бота или /help.", show_alert=True)
+
+
 def register_handlers(dispatcher: Dispatcher) -> None:
     dispatcher.message.register(cmd_start, Command("start"))
     dispatcher.message.register(cmd_help, Command("help"))
     dispatcher.message.register(cmd_found, Command("found"))
     dispatcher.message.register(cmd_lost, Command("lost"))
+    dispatcher.callback_query.register(unavailable_button, lambda query: not isinstance(query.message, Message))
     dispatcher.include_router(listings.router)
     dispatcher.include_router(finder_router)
     dispatcher.include_router(loser_router)
+    dispatcher.include_router(fallback_router)

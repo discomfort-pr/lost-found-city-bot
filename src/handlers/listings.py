@@ -2,7 +2,7 @@ from datetime import datetime
 from secrets import randbits
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
@@ -11,12 +11,15 @@ from src.db.repository import (
     nearby_listings, owned_listings,
 )
 from src.db.states import BrowseFlow, DeleteFlow, EditFlow
+from src.handlers.validation import input_text, request_location, valid_location
 from src.keyboards.main_menu import CATEGORIES, AdAction, ad_button, listing_menu
 from src.services.channel import sync_found_post
 
 router = Router()
 router.callback_query.filter(F.message.chat.type == "private")
 PAGE_SIZE = 6
+# SQLAlchemy передаёт OFFSET в asyncpg как PostgreSQL INTEGER.
+MAX_PAGE = (2**31 - 1) // PAGE_SIZE
 TITLES = {"lost": "Потери", "found": "Находки"}
 STATUS = {"searching": "идёт поиск", "active": "активно", "matched": "совпадение подтверждено",
           "closed": "закрыто"}
@@ -28,12 +31,12 @@ TEXT_FIELDS = {"private": "description", "secret": "hidden_detail"}
 
 
 @router.message(Command("search", "my"))
-async def listing_entry(message: Message, state: FSMContext) -> None:
+async def listing_entry(message: Message, command: CommandObject, state: FSMContext) -> None:
     if message.chat.type != "private":
         await message.answer("Откройте личный чат с ботом для просмотра объявлений.")
         return
     await state.clear()
-    mine = message.text.split()[0].split("@")[0].lower() == "/my"
+    mine = command.command == "my"
     title = "Мои объявления" if mine else "Какие объявления искать в радиусе 5 км?"
     await message.answer(title, reply_markup=listing_menu("mine" if mine else "search"))
 
@@ -42,6 +45,11 @@ async def listing_entry(message: Message, state: FSMContext) -> None:
 async def cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer("Действие отменено.")
+
+
+@router.callback_query(AdAction.filter(F.action.in_({"near", "mine"}) & (F.number > MAX_PAGE)))
+async def unavailable_page(callback: CallbackQuery) -> None:
+    await callback.answer("Эта страница недоступна. Выберите страницу кнопкой из списка.", show_alert=True)
 
 
 @router.callback_query(AdAction.filter(F.action == "search"))
@@ -88,18 +96,13 @@ async def show_page(
     await message.answer(heading, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
 
 
-@router.message(BrowseFlow.location, F.location)
+@router.message(BrowseFlow.location, valid_location)
 async def browse_location(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     center = (message.location.latitude, message.location.longitude)
     await state.update_data(center=center, token=message.message_id)
     await state.set_state(BrowseFlow.results)
     await show_page(message, data["kind"], 0, center=center, token=message.message_id)
-
-
-@router.message(BrowseFlow.location, ~F.text.startswith("/"))
-async def location_required(message: Message) -> None:
-    await message.answer("Для поиска нужна геопозиция. Пришлите точку на карте или введите /cancel.")
 
 
 async def show_detail(message: Message, ad, *, own: bool, distance=None) -> None:
@@ -280,13 +283,16 @@ async def edit_category(callback: CallbackQuery, callback_data: AdAction, state:
 async def edit_value(message: Message, state: FSMContext, public_channel_id: str | None) -> None:
     data = await state.get_data()
     field = data["field"]
-    text = (message.text or "").strip()
-    if field == "location" and message.location:
+    text = input_text(message)
+    if field == "location":
+        if not valid_location(message):
+            await request_location(message)
+            return
         changes = {"lat": message.location.latitude, "lon": message.location.longitude}
     elif field == "photo" and message.photo:
         changes = {"photo_file_id": message.photo[-1].file_id, "no_photo_description": None}
     elif field == "photo":
-        if not text or text.startswith("/"):
+        if not text:
             await message.answer("Чтобы сохранить находку без фото, пришлите текстовое описание для потерявшего.")
             return
         changes = {"photo_file_id": None, "no_photo_description": text}
@@ -297,9 +303,12 @@ async def edit_value(message: Message, state: FSMContext, public_channel_id: str
             await message.answer("Введите дату и время в UTC, например 29.11.2026 15:30.")
             return
         changes = {"found_at" if data["kind"] == "found" else "lost_at": when}
-    elif field in TEXT_FIELDS and text and not text.startswith("/"):
+    elif field in TEXT_FIELDS:
+        if not text:
+            await message.answer(f"Введите текст для поля «{FIELDS[field]}» или команду /cancel.")
+            return
         changes = {TEXT_FIELDS[field]: text}
     else:
-        await message.answer("Пришлите значение выбранного типа или введите /cancel.")
+        await message.answer("Выберите категорию кнопкой под сообщением бота или введите /cancel.")
         return
     await save_edit(message, state, message.from_user.id, data, changes, public_channel_id)

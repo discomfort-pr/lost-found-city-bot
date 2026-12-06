@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
@@ -28,6 +28,19 @@ class AdAction(CallbackData, prefix="ad"):
     kind: Literal["lost", "found"]
     number: int = Field(default=0, ge=0, le=2**63 - 1)
     token: int = 0
+
+
+RecordId = Annotated[int, Field(gt=0, le=2**63 - 1)]
+
+
+class ClaimAction(CallbackData, prefix="claim"):
+    item_id: RecordId
+    report_id: RecordId
+
+
+class FinderDecision(CallbackData, prefix="finder_confirm"):
+    match_id: RecordId
+    decision: Literal["yes", "no"]
 
 
 def ad_button(label, action, kind, number=0, token=0) -> InlineKeyboardButton:
@@ -65,7 +78,8 @@ def lost_confirmation_kb() -> InlineKeyboardMarkup:
 def claim_kb(item_id: int, report_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="Похоже на мою вещь", callback_data=f"claim:{item_id}:{report_id}"
+            text="Похоже на мою вещь",
+            callback_data=ClaimAction(item_id=item_id, report_id=report_id).pack(),
         )
     ]])
 
@@ -73,7 +87,11 @@ def claim_kb(item_id: int, report_id: int) -> InlineKeyboardMarkup:
 def finder_decision_kb(match_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
-            text="Это моя находка совпадает", callback_data=f"finder_confirm:{match_id}:yes"
+            text="Это моя находка совпадает",
+            callback_data=FinderDecision(match_id=match_id, decision="yes").pack(),
         ),
-        InlineKeyboardButton(text="Не похоже", callback_data=f"finder_confirm:{match_id}:no"),
+        InlineKeyboardButton(
+            text="Не похоже",
+            callback_data=FinderDecision(match_id=match_id, decision="no").pack(),
+        ),
     ]])
